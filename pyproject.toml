@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "step-shorts-mcp"
+version = "0.4.0"
+description = "Local MCP server, CLI and Studio app that turn long tutorial videos into short-form clips and condensed edits."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    # 2.x is required: MCPServer, ToolError semantics, and sync tools on worker threads.
+    "mcp>=2.3,<3",
+    "faster-whisper>=1.1.0",
+    "yt-dlp>=2025.1.0",
+    "pillow>=10.0.0",
+    "pydantic>=2.0.0",
+    "numpy>=1.26",
+    "starlette>=0.40",
+    "uvicorn>=0.30",
+    # Glyph coverage checks so non-Latin titles pick a font that can draw them.
+    "fonttools>=4.40",
+    # Studio "New Project": plan clips with Claude (official SDK) or any OpenAI-compatible model.
+    "anthropic>=2.20",
+    "httpx>=0.27",
+    # API keys go to the OS keychain (Credential Manager / Keychain / Secret Service).
+    "keyring>=24",
+]
+
+[project.optional-dependencies]
+# NVIDIA GPU transcription (Windows/Linux): CUDA 12 cuBLAS + cuDNN 9 runtime DLLs for CTranslate2.
+gpu = [
+    "nvidia-cublas-cu12",
+    "nvidia-cudnn-cu12>=9,<10",
+]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+]
+
+[project.scripts]
+step-shorts-mcp = "step_shorts.server:main"
+step-shorts-cli = "step_shorts.cli:main"
+
+[project.gui-scripts]
+# No console window on Windows: opens the Studio (starting it in the background if needed).
+step-shorts-studio = "step_shorts.cli:studio_main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+step_shorts = ["fonts/*.ttf", "fonts/*.woff2", "fonts/*.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

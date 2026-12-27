@@ -1,0 +1,23 @@
+{
+  "brand_name": "YOUR BUSINESS NAME",
+  "logo_path": null,
+  "videos_dir": null,
+  "speech_isolator_path": null,
+  "speech_isolator_strength": 50,
+  "auto_clean_speech": false,
+  "bg_color": "#0F172A",
+  "accent_color": "#F59E0B",
+  "aspect": "9:16",
+  "show_step_total": false,
+  "end_card_text": "",
+  "tighten_pauses_sec": 0,
+  "default_hashtags": ["diy", "howto"],
+  "duration_limits": {"YouTube Shorts": 180, "Instagram Reels": 180, "TikTok": 600},
+  "target_platforms": [],
+  "custom_max_sec": null,
+  "initial_prompt": "Your Business Name, wood-fired oven, gas grill, igniter, thermocouple, baffle, flue, damper.",
+  "caption_fixes": {
+    "your busyness name": "Your Business Name",
+    "thermo couple": "thermocouple"
+  }
+}

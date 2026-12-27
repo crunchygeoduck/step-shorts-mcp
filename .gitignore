@@ -1,0 +1,33 @@
+# Virtual environments & Python build artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Local test videos, outputs, and user-specific brand config
+test_runs/
+downloads/
+brand.json
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.mp3
+*_work/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Runtime state & caches
+.pytest_cache/
+.studio_cache/
+.review_studio.json
+*.partial
+*.partial.*
+.render.lock
