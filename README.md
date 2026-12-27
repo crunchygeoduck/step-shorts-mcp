@@ -115,3 +115,7 @@ python tests/smoke_test.py   # original end-to-end smoke script
 ```
 
 CI (`.github/workflows/tests.yml`) runs the suite on Ubuntu and Windows with FFmpeg installed.
+
+## License
+
+[MIT](LICENSE). The bundled Inter and Geist fonts are licensed separately under the SIL Open Font License (see `src/step_shorts/fonts/OFL-*.txt`).

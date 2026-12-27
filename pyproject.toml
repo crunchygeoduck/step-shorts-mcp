@@ -7,6 +7,7 @@ name = "step-shorts-mcp"
 version = "0.4.0"
 description = "Local MCP server, CLI and Studio app that turn long tutorial videos into short-form clips and condensed edits."
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
     # 2.x is required: MCPServer, ToolError semantics, and sync tools on worker threads.
