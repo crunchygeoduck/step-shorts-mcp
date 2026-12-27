@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]  # SPDX license expressions (PEP 639)
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,8 +7,25 @@ name = "step-shorts-mcp"
 version = "0.4.0"
 description = "Local MCP server, CLI and Studio app that turn long tutorial videos into short-form clips and condensed edits."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "src/step_shorts/fonts/OFL-*.txt"]
 requires-python = ">=3.10"
+authors = [{ name = "crunchygeoduck" }]
+keywords = ["mcp", "video", "shorts", "ffmpeg", "whisper", "claude", "tiktok", "reels"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Multimedia :: Video :: Conversion",
+]
 dependencies = [
     # 2.x is required: MCPServer, ToolError semantics, and sync tools on worker threads.
     "mcp>=2.3,<3",
@@ -17,26 +34,37 @@ dependencies = [
     "pillow>=10.0.0",
     "pydantic>=2.0.0",
     "numpy>=1.26",
+    # The Studio's web server and HTTP client. `mcp` already depends on all three, so they cost nothing extra.
     "starlette>=0.40",
     "uvicorn>=0.30",
+    "httpx>=0.27",
     # Glyph coverage checks so non-Latin titles pick a font that can draw them.
     "fonttools>=4.40",
-    # Studio "New Project": plan clips with Claude (official SDK) or any OpenAI-compatible model.
+]
+
+[project.urls]
+Homepage = "https://github.com/crunchygeoduck/step-shorts-mcp"
+Issues = "https://github.com/crunchygeoduck/step-shorts-mcp/issues"
+Changelog = "https://github.com/crunchygeoduck/step-shorts-mcp/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+# Studio extras. Without them the Studio still runs: it plans clips with any OpenAI-compatible model or the
+# automatic split, and keeps API keys in a user-only file instead of the OS keychain.
+studio = [
+    # Plan clips with Claude through the official SDK.
     "anthropic>=2.20",
-    "httpx>=0.27",
     # API keys go to the OS keychain (Credential Manager / Keychain / Secret Service).
     "keyring>=24",
 ]
-
-[project.optional-dependencies]
 # NVIDIA GPU transcription (Windows/Linux): CUDA 12 cuBLAS + cuDNN 9 runtime DLLs for CTranslate2.
 gpu = [
     "nvidia-cublas-cu12",
     "nvidia-cudnn-cu12>=9,<10",
 ]
 dev = [
+    "step-shorts-mcp[studio]",
     "pytest>=8.0",
-    "httpx>=0.27",
+    "ruff>=0.6",
 ]
 
 [project.scripts]
@@ -51,7 +79,17 @@ step-shorts-studio = "step_shorts.cli:studio_main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-step_shorts = ["fonts/*.ttf", "fonts/*.woff2", "fonts/*.txt"]
+step_shorts = ["fonts/*.ttf", "fonts/*.woff2", "fonts/*.txt", "brand.example.json"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 160
+
+[tool.ruff.lint]
+# Pyflakes + the pycodestyle errors that are real mistakes. Line length isn't enforced: the Studio pages
+# are HTML/JS kept in Python strings.
+select = ["E", "F", "W"]
+ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

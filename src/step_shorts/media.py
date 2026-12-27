@@ -11,6 +11,8 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -121,15 +123,101 @@ def require_ffmpeg(filters: tuple[str, ...] = ()) -> None:
         )
 
 
-def _run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        cmd,
-        cwd=str(cwd) if cwd else None,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+class Cancelled(RuntimeError):
+    """The user cancelled the job this FFmpeg process belonged to."""
+
+
+def process_timeout_sec() -> float:
+    """Upper bound for one FFmpeg/ffprobe process, so a hung process can't hang a job for good.
+
+    Generous by default (2 h); override with STEP_SHORTS_FFMPEG_TIMEOUT (seconds, 0 = no limit).
+    """
+    raw = os.environ.get("STEP_SHORTS_FFMPEG_TIMEOUT", "").strip()
+    try:
+        return float(raw) if raw else 7200.0
+    except ValueError:
+        return 7200.0
+
+
+def run_process(
+    cmd: list[str],
+    cwd: str | Path | None = None,
+    text: bool = True,
+    timeout: float | None = None,
+    cancel: threading.Event | None = None,
+) -> subprocess.CompletedProcess[Any]:
+    """Run FFmpeg/ffprobe capturing output, with a timeout and optional cancellation.
+
+    Unlike `subprocess.run`, the process is killed as soon as `cancel` is set (raises `Cancelled`) or the
+    timeout passes (raises RuntimeError). A non-zero exit code is returned, not raised.
+    """
+    limit = process_timeout_sec() if timeout is None else timeout
+    deadline = time.monotonic() + limit if limit and limit > 0 else None
+    if cancel is not None and cancel.is_set():
+        raise Cancelled("Cancelled")
+    kwargs: dict[str, Any] = {"encoding": "utf-8", "errors": "replace"} if text else {}
+    proc = subprocess.Popen(
+        cmd, cwd=str(cwd) if cwd else None, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs,
     )
+    try:
+        while True:
+            try:
+                out, err = proc.communicate(timeout=0.25 if cancel is not None else 1.0)
+                return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled("Cancelled") from None
+                if deadline is not None and time.monotonic() > deadline:
+                    raise RuntimeError(
+                        f"{Path(cmd[0]).name} did not finish within {limit:g} s and was stopped "
+                        "(raise STEP_SHORTS_FFMPEG_TIMEOUT if this video really needs longer)."
+                    ) from None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.communicate(timeout=5)
+            except Exception:
+                pass
+
+
+@functools.lru_cache(maxsize=1)
+def nvenc_available() -> bool:
+    """True when an NVIDIA GPU can really encode H.264 here (full FFmpeg builds list h264_nvenc on any PC)."""
+    caps = ffmpeg_capabilities()
+    if not caps["ffmpeg"] or "h264_nvenc" not in caps["encoders"]:
+        return False
+    try:
+        proc = run_process(
+            [caps["ffmpeg"], "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=256x256:r=30:d=0.2",
+             "-c:v", "h264_nvenc", "-f", "null", "-"],
+            timeout=30,
+        )
+    except (OSError, RuntimeError):
+        return False
+    return proc.returncode == 0
+
+
+def resolve_encoder(encoder: str | None) -> str:
+    """'auto' -> 'nvenc' when the GPU encoder works, else 'cpu'."""
+    if encoder == "nvenc":
+        return "nvenc"
+    if encoder == "auto":
+        return "nvenc" if nvenc_available() else "cpu"
+    return "cpu"
+
+
+def default_render_workers(encoder: str) -> int:
+    """Parallel clips per batch: libx264 already uses every core, so a few at a time is plenty."""
+    cores = os.cpu_count() or 4
+    if encoder == "nvenc":
+        return max(1, min(3, cores // 2))
+    return max(1, min(4, cores // 4))
+
+
+def _run(cmd: list[str], cwd: Path | None = None, cancel: threading.Event | None = None) -> subprocess.CompletedProcess[str]:
+    result = run_process(cmd, cwd=cwd, cancel=cancel)
     if result.returncode != 0:
         raise RuntimeError(
             f"Command failed ({result.returncode}): {' '.join(cmd)}\n"
@@ -353,7 +441,7 @@ def detect_dead_air(
         "-",
     ]
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = run_process(cmd)
     stderr = proc.stderr
     if proc.returncode != 0:
         raise RuntimeError(f"FFmpeg silence detection failed:\n{stderr[-1500:]}")
@@ -403,10 +491,9 @@ def detect_dead_channel(
     sums = {1: [], 2: []}
     for start, end in windows[:3]:
         dur = min(max_window_sec, max(0.5, end - start))
-        proc = subprocess.run(
+        proc = run_process(
             ["ffmpeg", "-hide_banner", "-nostats", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(path), "-vn",
              "-af", "astats=measure_perchannel=RMS_level:measure_overall=none", "-f", "null", "-"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         chan = 0
         for line in proc.stderr.splitlines():
@@ -436,10 +523,10 @@ def motion_energy(video_path: str | Path, start: float, end: float, fps: float =
     import numpy as np
 
     path = Path(video_path).expanduser().resolve()
-    proc = subprocess.run(
+    proc = run_process(
         ["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{max(0.3, end - start):.3f}", "-i", str(path),
          "-vf", f"fps={fps},scale=160:90,format=gray", "-f", "rawvideo", "-"],
-        capture_output=True,
+        text=False,
     )
     frames = np.frombuffer(proc.stdout, np.uint8)
     if proc.returncode != 0 or frames.size < 2 * 160 * 90:
@@ -463,6 +550,7 @@ def detect_scene_cuts(
     min_gap_sec: float = 3.0,
     sample_fps: float = 2.0,
     use_cache: bool = True,
+    cancel: threading.Event | None = None,
 ) -> list[float]:
     """Detect visual camera/scene cuts quickly by downscaling to 320px at low fps.
 
@@ -496,7 +584,7 @@ def detect_scene_cuts(
         "null",
         "-",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = run_process(cmd, cancel=cancel)
     if proc.returncode != 0:
         raise RuntimeError(f"FFmpeg scene detection failed:\n{proc.stderr[-1500:]}")
 

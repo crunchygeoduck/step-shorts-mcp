@@ -23,7 +23,7 @@ echo "[OK] Found $(python3 --version)"
 
 # 2. Check FFmpeg
 if ! command -v ffmpeg >/dev/null 2>&1; then
-  echo "WARNING: ffmpeg is not installed."
+  echo "ERROR: ffmpeg is not installed. Install it, then run ./setup.sh again."
   echo "macOS: brew install ffmpeg"
   echo "Ubuntu/Debian: sudo apt install ffmpeg"
   exit 1
@@ -36,17 +36,17 @@ if [ ! -d "$VENV_DIR" ]; then
   echo "Creating virtual environment..."
   python3 -m venv "$VENV_DIR"
 fi
-EXTRAS=""
+EXTRAS="[studio]"
 if command -v nvidia-smi >/dev/null 2>&1; then
-  EXTRAS="[gpu]"
+  EXTRAS="[studio,gpu]"
   echo "[OK] NVIDIA GPU detected - installing CUDA runtime for fast GPU transcription"
 fi
 echo "Installing dependencies (this may take a few minutes on first run)..."
 "$VENV_DIR/bin/python" -m pip install -e "$REPO_ROOT$EXTRAS"
 
 # 4. Create brand.json if missing
-if [ ! -f "$REPO_ROOT/brand.json" ] && [ -f "$REPO_ROOT/brand.example.json" ]; then
-  cp "$REPO_ROOT/brand.example.json" "$REPO_ROOT/brand.json"
+if [ ! -f "$REPO_ROOT/brand.json" ]; then
+  "$VENV_DIR/bin/step-shorts-cli" init-brand --path "$REPO_ROOT/brand.json" >/dev/null
   echo "[OK] Created brand.json (edit it with your business name & glossary)"
 fi
 

@@ -11,9 +11,9 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -21,12 +21,14 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 from PIL import Image, ImageDraw
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .layout import AspectMode, Layout, get_layout, layout_title, pick_title_font, _font
 from .media import (
     CAPTION_FONT_FAMILY,
     CAPTION_FONT_FILE,
+    Cancelled,
+    default_render_workers,
     detect_dead_channel,
     format_timestamp,
     has_filter,
@@ -34,6 +36,8 @@ from .media import (
     load_font,
     motion_energy,
     require_ffmpeg,
+    resolve_encoder,
+    run_process,
 )
 from .publish import write_upload_kit
 from .quality import check_clip, duration_warnings
@@ -83,17 +87,24 @@ DEFAULT_DURATION_LIMITS: dict[str, float] = {
 }
 
 CUSTOM_PLATFORM = "Custom"
+# A range must start at least this long before the end of the source video to be renderable.
+SEGMENT_END_MARGIN_SEC = 0.2
 
 SegmentSpec = tuple[float, float] | tuple[float, float, float]
 
 
 class Callout(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     at: float = Field(..., ge=0.0, description="Source-video time (seconds) when the label appears")
     duration: float = Field(default=3.0, ge=0.5, le=15.0, description="Seconds on screen")
     text: str = Field(..., min_length=1, max_length=60, description="Short label, e.g. '40 mm rebar cover'")
 
 
 class StepSpec(BaseModel):
+    # Unknown keys are errors: a misspelled field (e.g. `crop_x`) must be reported, not silently dropped.
+    model_config = ConfigDict(extra="forbid")
+
     clip_id: str | None = Field(
         default=None,
         description="Stable internal ID (auto-assigned). Links a step to its rendered files across edits/deletes.",
@@ -228,6 +239,8 @@ class StepSpec(BaseModel):
 
 
 class RenderStyle(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     aspect: AspectMode = Field(
         default="9:16",
         description="Output shape: 9:16 (Shorts/Reels/TikTok), 4:5 or 1:1 (feed posts), 16:9 (condensed/web edits)",
@@ -284,7 +297,6 @@ class RenderStyle(BaseModel):
     )
     qa_checks: bool = Field(default=True, description="Check every rendered clip (loudness, black/frozen picture, A/V sync)")
     default_hashtags: list[str] = Field(default_factory=list, description="Hashtags added to every clip in the upload kit")
-
 
     @model_validator(mode="after")
     def _validate_platforms(self) -> "RenderStyle":
@@ -401,10 +413,6 @@ def clip_fingerprint(
         payload["badge_total"] = badge_total
     raw = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:16]
-
-
-# Backwards-compatible private alias.
-_clip_fingerprint = clip_fingerprint
 
 
 def badge_totals(steps: list[StepSpec], style: RenderStyle) -> list[int | None]:
@@ -782,7 +790,7 @@ def _build_vertical_filter(
 
 def _keyframe_at(src_path: Path, t: float, tolerance: float = 0.05) -> bool:
     """True if the source video has a keyframe within `tolerance` seconds of `t` (stream copy is exact)."""
-    proc = subprocess.run(
+    proc = run_process(
         [
             "ffprobe",
             "-v",
@@ -798,11 +806,7 @@ def _keyframe_at(src_path: Path, t: float, tolerance: float = 0.05) -> bool:
             "-of",
             "csv=p=0",
             str(src_path),
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        ]
     )
     if proc.returncode != 0:
         return False
@@ -815,27 +819,24 @@ def _keyframe_at(src_path: Path, t: float, tolerance: float = 0.05) -> bool:
     return False
 
 
-def _run_ffmpeg_atomic(cmd: list[str], final_path: Path, cwd: Path | None, label: str) -> None:
+def _run_ffmpeg_atomic(
+    cmd: list[str], final_path: Path, cwd: Path | None, label: str, cancel: threading.Event | None = None
+) -> None:
     """Run FFmpeg writing to a hidden partial file, then atomically replace `final_path`.
 
-    A failed/cancelled render never leaves a truncated MP4 that the cache would mistake for a good one.
+    A failed/cancelled/timed-out render never leaves a truncated MP4 that the cache would mistake for a
+    good one. Setting `cancel` stops FFmpeg right away (raises `Cancelled`).
     """
     partial = final_path.with_name(f".{final_path.stem}.partial{final_path.suffix}")
-    proc = subprocess.run(
-        [*cmd, str(partial)],
-        cwd=str(cwd) if cwd else None,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        proc = run_process([*cmd, str(partial)], cwd=cwd, cancel=cancel)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
     if proc.returncode != 0 or not partial.exists():
         partial.unlink(missing_ok=True)
         raise RuntimeError(f"{label}:\n{proc.stderr[-2000:]}")
     os.replace(partial, final_path)
-
-
-# Codecs every browser/phone plays, so a stream-copied web clip is safe to put on a website.
 
 
 # Codecs every browser/phone plays, so a stream-copied web clip is safe to put on a website.
@@ -851,6 +852,7 @@ def _render_landscape(
     landscape_out: Path,
     codecs: tuple[str | None, str | None] = ("h264", "aac"),
     src: SourceInfo | None = None,
+    cancel: threading.Event | None = None,
 ) -> str:
     """Export the clean 16:9 web clip. Returns the mode used: 'copy' (lossless) or 'reencode'.
 
@@ -874,7 +876,7 @@ def _render_landscape(
             "ffmpeg", "-y", "-ss", f"{s0:.3f}", "-t", f"{e0 - s0:.3f}", "-i", str(src_path),
             "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
         ]
-        _run_ffmpeg_atomic(l_cmd, landscape_out, None, f"Landscape export failed on step {step.step_number}")
+        _run_ffmpeg_atomic(l_cmd, landscape_out, None, f"Landscape export failed on step {step.step_number}", cancel)
         return "copy"
 
     # Stream copy from a non-keyframe start shows frozen/extra frames, so re-encode at high quality.
@@ -895,7 +897,7 @@ def _render_landscape(
         "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
         *_OUTPUT_COLOR_TAGS, "-movflags", "+faststart",
     ]
-    _run_ffmpeg_atomic(l_cmd, landscape_out, None, f"Landscape export failed on step {step.step_number}")
+    _run_ffmpeg_atomic(l_cmd, landscape_out, None, f"Landscape export failed on step {step.step_number}", cancel)
     return "reencode"
 
 
@@ -924,6 +926,7 @@ def _render_single_step(
     codecs: tuple[str | None, str | None] = ("h264", "aac"),
     src: SourceInfo | None = None,
     badge_total: int | None = None,
+    cancel: threading.Event | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Render (or skip if unchanged) one clip (single or multi-segment jump-cut) + optional 16:9 web clip."""
     s = src or SourceInfo(fps=fps, has_audio=has_audio, video_codec=codecs[0], audio_codec=codecs[1])
@@ -1018,10 +1021,10 @@ def _render_single_step(
             else:
                 cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]
             cmd += ["-pix_fmt", "yuv420p", *_OUTPUT_COLOR_TAGS, "-movflags", "+faststart", "-shortest"]
-            _run_ffmpeg_atomic(cmd, short_out, tmp_dir, f"FFmpeg failed on step {step.step_number}")
+            _run_ffmpeg_atomic(cmd, short_out, tmp_dir, f"FFmpeg failed on step {step.step_number}", cancel)
 
             if landscape_out is not None:
-                landscape_mode = _render_landscape(src_path, has_audio, step, segments, landscape_out, codecs, s)
+                landscape_mode = _render_landscape(src_path, has_audio, step, segments, landscape_out, codecs, s, cancel)
 
         if style.qa_checks:
             qa = check_clip(short_out, expected_sec=out_dur, has_audio=bool(a_map), normalized=style.normalize_audio)
@@ -1297,12 +1300,17 @@ def render_step_shorts(
     output_dir: str | Path | None = None,
     transcript_json_path: str | Path | None = None,
     style: dict[str, Any] | RenderStyle | None = None,
-    encoder: EncoderMode = "cpu",
-    max_workers: int = 4,
+    encoder: EncoderMode | Literal["auto"] = "cpu",
+    max_workers: int | None = None,
     incremental: bool = True,
     progress_cb: ProgressCallback | None = None,
+    cancel: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Batch-render clips in parallel and persist an editable project.json manifest.
+
+    `encoder="auto"` uses NVENC when the GPU encoder really works, else libx264. `max_workers=None` picks a
+    sensible number of parallel clips for the encoder and CPU. Setting `cancel` stops the running FFmpeg
+    processes and raises `Cancelled`.
 
     A failing clip does not abort the batch: it is reported in `failed_clips` (and in its manifest record's
     `error`), every other clip is still rendered, and project.json is always written.
@@ -1319,12 +1327,27 @@ def render_step_shorts(
     meta = inspect_video(src_path)
     has_audio = bool(meta["has_audio"])
     warnings: list[str] = []
+    encoder = resolve_encoder(encoder)  # type: ignore[assignment]
 
     parsed_steps = [s if isinstance(s, StepSpec) else StepSpec(**s) for s in steps]
     for step in parsed_steps:
         if not step.clip_id:
             step.clip_id = new_clip_id()
     check_unique_base_names(parsed_steps)
+
+    # A range that runs a little past the end of the video is trimmed to it (one that starts past the end
+    # fails that clip with a readable message in _render_batch).
+    source_sec = float(meta.get("duration_sec") or 0.0)
+    if source_sec > 0:
+        for step in parsed_steps:
+            segs = step.resolved_segments()
+            fixed = [(s, min(e, source_sec)) if s < source_sec - SEGMENT_END_MARGIN_SEC else (s, e) for s, e in segs]
+            if fixed != segs:
+                step.set_segments(fixed, step.own_segment_speeds())
+            if any(e > source_sec + 0.5 for _, e in segs):
+                warnings.append(
+                    f"{step_base_name(step)}: a range ran past the end of the video ({source_sec:g} s) and was trimmed to it."
+                )
     parsed_style = style if isinstance(style, RenderStyle) else RenderStyle(**(style or {}))
 
     out_dir = Path(output_dir).expanduser().resolve() if output_dir else src_path.parent / f"{src_path.stem}_shorts"
@@ -1382,7 +1405,7 @@ def render_step_shorts(
     with RenderLock(out_dir):
         result = _render_batch(
             src_path, meta, src, parsed_steps, parsed_style, out_dir,
-            transcript_path, encoder, max_workers, incremental, progress_cb,
+            transcript_path, encoder, max_workers, incremental, progress_cb, cancel,
         )
     result["snapped_edges"] = snapped
     result["tightened_pauses"] = tightened
@@ -1400,9 +1423,10 @@ def _render_batch(
     out_dir: Path,
     transcript_path: Path | None,
     encoder: EncoderMode,
-    max_workers: int,
+    max_workers: int | None,
     incremental: bool,
     progress_cb: ProgressCallback | None,
+    cancel: threading.Event | None = None,
 ) -> dict[str, Any]:
     project_path = out_dir / "project.json"
     prev_records: dict[str, dict[str, Any]] = {}
@@ -1425,19 +1449,30 @@ def _render_batch(
     totals = badge_totals(parsed_steps, parsed_style)
     codecs = (src.video_codec, src.audio_codec)
 
+    source_sec = float(meta.get("duration_sec") or 0.0)
+
     def _render(idx: int, step: StepSpec) -> tuple[dict[str, Any], str]:
         try:
+            if source_sec > 0:
+                for s, e in step.resolved_segments():
+                    if s >= source_sec - SEGMENT_END_MARGIN_SEC:
+                        raise ValueError(
+                            f"Range [{s:g}, {e:g}] starts at or after the end of the video "
+                            f"({source_sec:g} s long) — fix this clip's times."
+                        )
             too_long = over_max_message(step.output_duration(), parsed_style)
             if too_long:
                 raise ClipTooLongError(too_long)
             return _render_single_step(
                 src_path, src.has_audio, step, out_dir, transcript_path, parsed_style, encoder, prev_records,
-                incremental, src.fps, codecs, src, totals[idx],
+                incremental, src.fps, codecs, src, totals[idx], cancel,
             )
+        except Cancelled:
+            raise  # the whole batch was cancelled: not a per-clip failure
         except Exception as exc:  # isolate per-clip failures
             return _failed_record(step, out_dir, encoder, exc), ""
 
-    workers = max(1, min(int(max_workers), len(parsed_steps) or 1))
+    workers = max(1, min(int(max_workers or default_render_workers(encoder)), len(parsed_steps) or 1))
     results: list[tuple[dict[str, Any], str] | None] = [None] * total
     with ThreadPoolExecutor(max_workers=workers) as pool:
         future_to_idx = {pool.submit(_render, idx, step): idx for idx, step in enumerate(parsed_steps)}
@@ -1528,7 +1563,7 @@ def _render_batch(
             "transcript_json_path_rel": _relpath(transcript_path, out_dir),
             "output_dir": str(out_dir),
             "encoder": encoder,
-            "max_workers": workers,
+            "max_workers": max_workers,  # None = pick automatically for this machine
             "renderer_version": RENDERER_VERSION,
             "style": parsed_style.model_dump(),
             "steps": step_dicts,
@@ -1586,9 +1621,10 @@ def _render_batch(
 def render_project(
     project_json_path: str | Path,
     incremental: bool = True,
-    encoder: EncoderMode | None = None,
+    encoder: EncoderMode | Literal["auto"] | None = None,
     max_workers: int | None = None,
     progress_cb: ProgressCallback | None = None,
+    cancel: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Re-render an editable project.json manifest (skipping unchanged clips when incremental=True).
 
@@ -1607,9 +1643,10 @@ def render_project(
         transcript_json_path=transcript,
         style=manifest.get("style"),
         encoder=encoder or manifest.get("encoder", "cpu"),
-        max_workers=max_workers if max_workers is not None else manifest.get("max_workers", 4),
+        max_workers=max_workers if max_workers is not None else manifest.get("max_workers"),
         incremental=incremental,
         progress_cb=progress_cb,
+        cancel=cancel,
     )
 
 

@@ -127,7 +127,9 @@ def _anthropic_client(settings: ModelSettings):
     try:
         import anthropic
     except ImportError as exc:  # pragma: no cover - dependency is declared
-        raise PlannerError("The 'anthropic' package is not installed (pip install anthropic).") from exc
+        raise PlannerError(
+            "The 'anthropic' package is not installed. Install the Studio extra: pip install \"step-shorts-mcp[studio]\"."
+        ) from exc
     key, _ = get_api_key(settings.preset)
     try:
         return anthropic, (anthropic.Anthropic(api_key=key, timeout=settings.timeout_sec) if key
@@ -321,8 +323,20 @@ def _title_from_text(text: str, n: int) -> str:
 
 
 def heuristic_plan(segments: list[dict[str, Any]], duration: float, max_sec: float | None, max_clips: int) -> dict[str, Any]:
-    """Split the transcript into consecutive clips at natural pauses, aiming for ~45 s (never over max_sec)."""
+    """Split the transcript into consecutive clips at natural pauses, aiming for ~45 s (never over max_sec).
+
+    The clips cover the whole video: when ~45 s clips would need more than `max_clips`, the clips are made
+    longer (up to max_sec). If even that isn't enough, the plan stops early and `notes` says where.
+    """
     target = min(DEFAULT_TARGET_SEC, max_sec * 0.9) if max_sec else DEFAULT_TARGET_SEC
+    spoken = [s for s in segments if str(s.get("text", "")).strip()]
+    if spoken and max_clips > 0:
+        span = float(spoken[-1]["end"]) - float(spoken[0]["start"])
+        # A clip can end at the first pause past 60 % of the target; sizing for that worst case keeps the
+        # count within max_clips.
+        needed = span / max_clips / 0.6
+        if needed > target:
+            target = min(needed, max_sec * 0.9) if max_sec else needed
     limit = max_sec * 0.98 if max_sec else target * 2
     clips: list[dict[str, Any]] = []
     cur: list[dict[str, Any]] = []
@@ -349,7 +363,17 @@ def heuristic_plan(segments: list[dict[str, Any]], duration: float, max_sec: flo
         cur.append(seg)
         prev_end = e
     flush()
-    return {"clips": clips[:max_clips], "notes": "Split automatically at pauses (no AI model). Rename and trim clips in the Studio."}
+    plan: dict[str, Any] = {
+        "clips": clips[:max_clips],
+        "notes": "Split automatically at pauses (no AI model). Rename and trim clips in the Studio.",
+    }
+    if len(clips) > max_clips:
+        covered = float(clips[max_clips - 1]["segments"][0]["end"])
+        plan["coverage_warning"] = (
+            f"Only the first {covered:.0f} s of the {duration:.0f} s video is covered: {max_clips} clips can't hold "
+            "more at this max length. Raise the number of clips or the max length to cover the rest."
+        )
+    return plan
 
 
 # ---------------------------------------------------------------- validation / repair
@@ -479,6 +503,8 @@ def propose_clips(
         planner = f"{label}: {model}" if model else label
     steps, fix_warnings = plan_to_steps(plan, duration, max_sec)
     warnings += fix_warnings
+    if plan.get("coverage_warning"):
+        warnings.append(str(plan["coverage_warning"]))
     if not steps:
         raise PlannerError("No usable clips came back. Try again, another model, or the automatic split.")
     return {"steps": steps, "notes": str(plan.get("notes") or ""), "warnings": warnings, "planner": planner}

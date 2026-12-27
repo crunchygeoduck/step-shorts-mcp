@@ -92,10 +92,32 @@ def brand_search_paths() -> list[Path]:
     env_path = os.environ.get(BRAND_ENV_VAR, "").strip()
     if env_path:
         candidates.append(Path(env_path).expanduser())
-    candidates.append(Path(__file__).resolve().parents[2] / "brand.json")
+    repo_root = Path(__file__).resolve().parents[2]
+    if (repo_root / "pyproject.toml").is_file():  # only a source checkout has one (not site-packages/..)
+        candidates.append(repo_root / "brand.json")
     candidates.append(user_config_dir() / "brand.json")
     candidates.append(Path.cwd() / "brand.json")
     return candidates
+
+
+BRAND_TEMPLATE = Path(__file__).resolve().parent / "brand.example.json"
+
+
+def init_brand(path: str | Path | None = None, force: bool = False) -> Path:
+    """Write a starter brand.json (from the bundled template) and return its path.
+
+    Default location: `STEP_SHORTS_BRAND` if set, else the per-user config folder — both are searched
+    automatically, so a `uvx` install needs no clone to get a template.
+    """
+    env_path = os.environ.get(BRAND_ENV_VAR, "").strip()
+    dest = Path(path).expanduser() if path else (Path(env_path).expanduser() if env_path else user_config_dir() / "brand.json")
+    if dest.is_dir():
+        dest = dest / "brand.json"
+    if dest.exists() and not force:
+        raise FileExistsError(f"{dest} already exists (use --force to overwrite it).")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(BRAND_TEMPLATE.read_text(encoding="utf-8"), encoding="utf-8")
+    return dest
 
 
 def default_brand_path() -> Path:

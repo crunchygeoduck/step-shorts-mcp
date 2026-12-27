@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 from pathlib import Path
 from typing import Any
+
+from .media import run_process
 
 LOUDNESS_TOLERANCE_LU = 2.0
 MAX_TRUE_PEAK_DBTP = -1.0
@@ -16,9 +17,8 @@ FREEZE_MIN_SEC = 3.0
 
 
 def _stream_durations(path: Path) -> dict[str, float]:
-    proc = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "json", str(path)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    proc = run_process(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "json", str(path)]
     )
     out: dict[str, float] = {}
     try:
@@ -48,7 +48,7 @@ def check_clip(
     if has_audio:
         cmd += ["-af", "ebur128=peak=true:framelog=quiet"]
     cmd += ["-f", "null", "-"]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = run_process(cmd)
     err = proc.stderr
     durations = _stream_durations(p)
     video_sec = durations.get("video")

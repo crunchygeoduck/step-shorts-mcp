@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .media import format_timestamp
+from .media import format_timestamp, run_process
 
 YOUTUBE_MIN_CHAPTER_SEC = 10.0
 YOUTUBE_TITLE_MAX = 100
@@ -194,8 +194,7 @@ def concat_clips(
                 "-i", str(meta_file), "-map", "0", "-map_metadata", "1", "-map_chapters", "1"]
         codec = ["-c", "copy"] if uniform else ["-c:v", "libx264", "-preset", "medium", "-crf", "20",
                                                 "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "48000"]
-        proc = subprocess.run([*base, *codec, "-movflags", "+faststart", str(partial)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+        proc = run_process([*base, *codec, "-movflags", "+faststart", str(partial)])
         if proc.returncode != 0 or not partial.exists():
             partial.unlink(missing_ok=True)
             raise RuntimeError(f"Joining clips failed:\n{proc.stderr[-1500:]}")

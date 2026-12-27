@@ -204,7 +204,7 @@ HOME_HTML = r"""<!DOCTYPE html>
   const params = new URLSearchParams(location.search);
   const TOKEN = params.get("token") || "";
   function setQuery(u) { const s = u.toString(); history.replaceState(null, "", "/" + (s ? "?" + s : "")); }
-  if (TOKEN) { params.delete("token"); setQuery(params); }  // the token is now a cookie
+  if (TOKEN || params.has("code")) { params.delete("token"); params.delete("code"); setQuery(params); }  // signed in by cookie now
   $("q").value = params.get("q") || "";
   $("sort").value = ["name", "clips"].includes(params.get("sort")) ? params.get("sort") : "recent";
 

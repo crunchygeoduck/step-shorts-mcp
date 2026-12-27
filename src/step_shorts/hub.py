@@ -38,10 +38,10 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 
 from .brand import BrandProfile, load_brand_profile
-from .media import VIDEO_EXTENSIONS, default_videos_dir, detect_scene_cuts, inspect_video, list_videos
+from .media import Cancelled, VIDEO_EXTENSIONS, default_videos_dir, detect_scene_cuts, inspect_video, list_videos
 from .planner import PlannerError, list_models, propose_clips, test_connection
 from .render import DEFAULT_DURATION_LIMITS, RenderStyle, render_step_shorts
-from .review_server import _StudioGuard, create_review_app, quiet_connection_resets, step_output_sec
+from .review_server import LoginCodes, _StudioGuard, create_review_app, quiet_connection_resets, step_output_sec
 from .settings import (
     PROVIDER_PRESETS,
     ModelSettings,
@@ -246,6 +246,7 @@ def _discover_projects(brand: BrandProfile) -> None:
 
 def create_hub_app(token: str | None = None) -> Starlette:
     token = token or studio_token()
+    login_codes = LoginCodes()
     project_apps: dict[str, Starlette] = {}
     apps_lock = threading.Lock()
     job_lock = threading.Lock()
@@ -488,7 +489,8 @@ def create_hub_app(token: str | None = None) -> Starlette:
         _stage("transcribe", "active")
         _job_update(5, "Transcribing (first run downloads the speech model)", "transcribe")
         with ThreadPoolExecutor(max_workers=1) as pool:
-            cuts_future = pool.submit(detect_scene_cuts, active)
+            # `cancel` stops this FFmpeg pass at once, so Cancel doesn't wait for the whole video to decode.
+            cuts_future = pool.submit(detect_scene_cuts, active, cancel=cancel)
 
             def tprog(done: float, total: float, _msg: str) -> None:
                 if total:
@@ -562,7 +564,7 @@ def create_hub_app(token: str | None = None) -> Starlette:
 
             result = render_step_shorts(
                 prep["active"], plan["steps"], output_dir=out_dir, transcript_json_path=prep["tpath"],
-                style=parsed_style, encoder="cpu", progress_cb=rprog,
+                style=parsed_style, encoder="auto", progress_cb=rprog, cancel=cancel,
             )
             _stage("render", "done")
             pid = remember_project(result["project_json_path"], time.time())
@@ -582,7 +584,7 @@ def create_hub_app(token: str | None = None) -> Starlette:
                 }
                 job.update(percent=100.0, message=f"Done — {len(plan['steps'])} clips planned by {plan['planner']}", stage="done")
             saved.clear()
-        except JobCancelled:
+        except (JobCancelled, Cancelled):
             with job_lock:
                 job.update(cancelled=True, message="Cancelled")
         except (PlannerError, ValueError, FileNotFoundError, RuntimeError) as exc:
@@ -661,6 +663,10 @@ def create_hub_app(token: str | None = None) -> Starlette:
             server.should_exit = True
         return JSONResponse({"ok": True})
 
+    async def login_code(_request: Request) -> JSONResponse:
+        """A one-time sign-in code for a link (`/?code=…`), so links never carry the long-lived token."""
+        return JSONResponse({"ok": True, "code": login_codes.mint()})
+
     app = Starlette(
         routes=[
             Route("/", home),
@@ -686,12 +692,13 @@ def create_hub_app(token: str | None = None) -> Starlette:
             Route("/api/hub/job", job_status),
             asset_route(),
             Route("/api/hub/shutdown", shutdown, methods=["POST"]),
+            Route("/api/hub/login_code", login_code, methods=["POST"]),
             Mount("/p/{pid}", app=project_dispatch),
         ]
     )
     app.state.token = token
     app.state.server = None
-    app.add_middleware(_StudioGuard, token=token, public_paths=_PUBLIC_PATHS)
+    app.add_middleware(_StudioGuard, token=token, public_paths=_PUBLIC_PATHS, login_codes=login_codes)
     return app
 
 
@@ -746,7 +753,15 @@ def _pick_port(preferred: int) -> int:
 
 
 def studio_url(port: int, path: str = "/") -> str:
-    """Signed-in URL (the token becomes a cookie on first open, then drops out of the address bar)."""
+    """Sign-in URL for the running Studio.
+
+    Carries a one-time code (valid for two minutes, single use) that the Studio swaps for its cookie, so
+    the long-lived token never appears in a link, a chat transcript or the browser history. Falls back to
+    the token itself only for a Studio that predates sign-in codes.
+    """
+    minted = _request(port, studio_token(), "/api/hub/login_code", method="POST")
+    if minted and minted.get("code"):
+        return f"http://127.0.0.1:{port}{path}?code={minted['code']}"
     return f"http://127.0.0.1:{port}{path}?token={studio_token()}"
 
 

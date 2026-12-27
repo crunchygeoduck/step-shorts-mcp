@@ -1,4 +1,6 @@
 # One-step Windows setup for step-shorts-mcp (Claude Desktop + Claude Code)
+# If Windows refuses to run it ("running scripts is disabled on this system"), start it with:
+#   powershell -ExecutionPolicy Bypass -File .\setup.ps1
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -23,7 +25,7 @@ Write-Host "[OK] Found $pyVer" -ForegroundColor Green
 
 # 2. Check FFmpeg
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    Write-Host "WARNING: FFmpeg was not found on PATH." -ForegroundColor Yellow
+    Write-Host "ERROR: FFmpeg was not found on PATH." -ForegroundColor Red
     Write-Host "Install it with: winget install Gyan.FFmpeg" -ForegroundColor Yellow
     Write-Host "Then restart your terminal and re-run .\setup.ps1" -ForegroundColor Yellow
     exit 1
@@ -37,9 +39,9 @@ if (-not (Test-Path $VenvDir)) {
     Write-Host "`nCreating virtual environment..."
     python -m venv $VenvDir
 }
-$Extras = ""
+$Extras = "[studio]"
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
-    $Extras = "[gpu]"
+    $Extras = "[studio,gpu]"
     Write-Host "[OK] NVIDIA GPU detected - installing CUDA runtime for fast GPU transcription (~1 GB, first run only)" -ForegroundColor Green
 }
 Write-Host "Installing dependencies (this may take a few minutes on first run)..."
@@ -48,10 +50,10 @@ if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: pip install failed." -ForegroundCo
 
 # 4. Create brand.json from template if missing
 $BrandFile = Join-Path $RepoRoot "brand.json"
-$BrandExample = Join-Path $RepoRoot "brand.example.json"
-if (-not (Test-Path $BrandFile) -and (Test-Path $BrandExample)) {
-    Copy-Item $BrandExample $BrandFile
-    Write-Host "[OK] Created brand.json from brand.example.json (edit it with your business name & glossary)" -ForegroundColor Green
+if (-not (Test-Path $BrandFile)) {
+    & (Join-Path $VenvDir "Scripts\step-shorts-cli.exe") init-brand --path $BrandFile | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: could not create brand.json." -ForegroundColor Red; exit 1 }
+    Write-Host "[OK] Created brand.json from the bundled template (edit it with your business name & glossary)" -ForegroundColor Green
 }
 
 # 5. Register MCP server in Claude Desktop config (classic installer + Microsoft Store/MSIX build).

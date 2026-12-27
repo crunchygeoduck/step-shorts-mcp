@@ -73,14 +73,14 @@ def main() -> None:
     p_rn.add_argument("--brand-json", default=None, help="Path to brand.json profile")
     p_rn.add_argument("--brand", default=None)
     p_rn.add_argument("--fixes", default=None, help="Path to JSON dict of caption_fixes")
-    p_rn.add_argument("--encoder", choices=["cpu", "nvenc"], default="cpu")
-    p_rn.add_argument("--workers", type=int, default=4)
+    p_rn.add_argument("--encoder", choices=["cpu", "nvenc", "auto"], default="cpu", help="auto = nvenc when it works here")
+    p_rn.add_argument("--workers", type=int, default=None, help="Clips rendered at once (default: chosen for this machine)")
     p_rn.add_argument("--no-incremental", action="store_true")
     p_rn.add_argument("--aspect", choices=["9:16", "4:5", "1:1", "16:9"], default=None, help="Default: brand.json aspect")
 
     p_rp = sub.add_parser("render-project", help="Incrementally re-render an editable project.json")
     p_rp.add_argument("project_json")
-    p_rp.add_argument("--encoder", choices=["cpu", "nvenc"], default=None)
+    p_rp.add_argument("--encoder", choices=["cpu", "nvenc", "auto"], default=None)
     p_rp.add_argument("--workers", type=int, default=None)
     p_rp.add_argument("--no-incremental", action="store_true")
 
@@ -115,6 +115,12 @@ def main() -> None:
 
     p_doc = sub.add_parser("doctor", help="Check FFmpeg, GPU transcription, brand.json and fonts")
     p_doc.add_argument("--brand-json", default=None)
+
+    p_ib = sub.add_parser("init-brand", help="Write a starter brand.json to edit (no clone needed)")
+    p_ib.add_argument("--path", default=None, help="Where to write it (default: $STEP_SHORTS_BRAND or the per-user config folder)")
+    p_ib.add_argument("--force", action="store_true", help="Overwrite an existing file")
+
+    sub.add_parser("rotate-token", help="Replace the Studio sign-in token (stops the Studio; browsers sign in again)")
 
     args = parser.parse_args()
 
@@ -179,8 +185,8 @@ def main() -> None:
                 "tighten_pauses_sec": brand.tighten_pauses_sec,
                 "default_hashtags": brand.default_hashtags,
                 "duration_limits": brand.duration_limits if brand.duration_limits is not None else dict(DEFAULT_DURATION_LIMITS),
-            "target_platforms": brand.target_platforms,
-            "custom_max_sec": brand.custom_max_sec,
+                "target_platforms": brand.target_platforms,
+                "custom_max_sec": brand.custom_max_sec,
             },
             encoder=args.encoder,
             max_workers=args.workers,
@@ -234,7 +240,25 @@ def main() -> None:
     elif args.command == "doctor":
         from .server import check_setup
 
-        print(check_setup(args.brand_json))
+        print(json.dumps(json.loads(check_setup(args.brand_json)), indent=2))
+        return
+    elif args.command == "init-brand":
+        from .brand import init_brand
+
+        try:
+            dest = init_brand(args.path, force=args.force)
+        except FileExistsError as exc:
+            raise SystemExit(str(exc)) from None
+        print(f"Wrote {dest}\nEdit it with your business name, colors, logo and glossary.")
+        return
+    elif args.command == "rotate-token":
+        from .hub import stop_studio
+        from .settings import rotate_studio_token
+
+        was_running = stop_studio()  # a running Studio keeps the old token in memory
+        rotate_studio_token()
+        print("Studio token replaced." + (" The Studio was stopped." if was_running else "")
+              + " Open it again with `step-shorts-cli studio` to sign in.")
         return
     elif args.command == "review-stop":
         from .hub import stop_studio
@@ -247,13 +271,23 @@ def main() -> None:
     print(json.dumps(res, indent=2))
 
 
-if __name__ == "__main__":
-    main()
-
-
 def studio_main() -> None:
     """`step-shorts-studio`: open the Studio (used by shortcuts; no console window on Windows)."""
     from .hub import open_studio
 
-    open_studio()
+    try:
+        open_studio()
+    except Exception as exc:
+        # A GUI script has no console, so without this a failed start would be completely silent.
+        from .settings import config_dir
+
+        try:
+            (config_dir() / "studio_launch_error.log").write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+        except OSError:
+            pass
+        raise
+
+
+if __name__ == "__main__":
+    main()
 

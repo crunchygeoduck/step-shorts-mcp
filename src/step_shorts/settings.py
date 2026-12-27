@@ -76,10 +76,19 @@ def _read(name: str, default: Any) -> Any:
         return default
 
 
-def _write(name: str, data: Any) -> None:
+def _write(name: str, data: Any, private: bool = False) -> None:
+    """Atomic JSON write. `private` files (tokens, keys) are created user-only (0600) from the start,
+    never world-readable for a moment and chmod-ed afterwards."""
     p = config_dir() / name
     tmp = p.with_suffix(p.suffix + ".partial")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    if private:
+        tmp.unlink(missing_ok=True)  # a leftover file would keep its old, wider permissions
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    else:
+        tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, p)
 
 
@@ -153,7 +162,7 @@ def set_api_key(preset: str, key: str | None) -> str:
                     except Exception:
                         pass
                 if secrets_file.pop(preset, None) is not None:
-                    _write("secrets.json", secrets_file)
+                    _write("secrets.json", secrets_file, private=True)
                 return "keychain" if key else "removed"
             except Exception:
                 pass  # fall through to the file store
@@ -162,11 +171,7 @@ def set_api_key(preset: str, key: str | None) -> str:
             secrets_file[preset] = key
         else:
             secrets_file.pop(preset, None)
-        _write("secrets.json", secrets_file)
-        try:
-            os.chmod(config_dir() / "secrets.json", 0o600)
-        except OSError:
-            pass
+        _write("secrets.json", secrets_file, private=True)
         return "file" if key else "removed"
 
 
@@ -205,11 +210,16 @@ def studio_token() -> str:
         tok = data.get("token")
         if not tok:
             tok = secrets.token_urlsafe(24)
-            _write("studio_auth.json", {"token": tok})
-            try:
-                os.chmod(config_dir() / "studio_auth.json", 0o600)
-            except OSError:
-                pass
+            _write("studio_auth.json", {"token": tok}, private=True)
+        return tok
+
+
+def rotate_studio_token() -> str:
+    """Replace the Studio token. Every browser and installed Studio app has to sign in again, and a
+    running Studio keeps the old token until it is restarted (the CLI command stops it first)."""
+    with _lock:
+        tok = secrets.token_urlsafe(24)
+        _write("studio_auth.json", {"token": tok}, private=True)
         return tok
 
 

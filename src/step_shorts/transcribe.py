@@ -5,14 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
 
-from .media import format_timestamp, inspect_video
+from .media import format_timestamp, inspect_video, run_process
 
 # progress_cb(done, total, message) — used to forward MCP progress notifications.
 ProgressCallback = Callable[[float, float, str], None]
@@ -37,7 +36,7 @@ def _decode_audio_ffmpeg(video_path: Path, sample_rate: int = 16000) -> np.ndarr
         str(sample_rate),
         "-",
     ]
-    proc = subprocess.run(cmd, capture_output=True)
+    proc = run_process(cmd, text=False)
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace")[-1500:]
         raise RuntimeError(f"FFmpeg audio decode failed:\n{err}")

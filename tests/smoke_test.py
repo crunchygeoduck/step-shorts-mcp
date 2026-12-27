@@ -11,7 +11,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 from step_shorts.brand import load_brand_profile
-from step_shorts.media import detect_dead_air, detect_scene_cuts, extract_keyframes, inspect_video, list_videos
+from step_shorts.media import detect_dead_air, detect_scene_cuts, inspect_video, list_videos
 from step_shorts.render import render_project, render_step_shorts
 from step_shorts.server import (
     edit_tutorial_into_shorts,

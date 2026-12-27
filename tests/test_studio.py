@@ -304,7 +304,7 @@ def _job_hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[TestClien
         return {"project_json_path": str(path), "clips_failed": len(steps)}
 
     monkeypatch.setattr(hub, "inspect_video", lambda _v: {"has_audio": True, "duration_sec": 6.0})
-    monkeypatch.setattr(hub, "detect_scene_cuts", lambda _v: [])
+    monkeypatch.setattr(hub, "detect_scene_cuts", lambda _v, **_k: [])
     monkeypatch.setattr(hub, "transcribe_video", transcribe)
     monkeypatch.setattr(hub, "render_step_shorts", render)
     return client, {"video_path": str(video), "target_platforms": ["Custom"], "custom_max_sec": 30}, calls

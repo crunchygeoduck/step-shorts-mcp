@@ -11,7 +11,7 @@ import tempfile
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import anyio.from_thread
 from mcp.server.mcpserver import Context, MCPServer
@@ -28,9 +28,10 @@ from .media import (
     inspect_video as _inspect_video,
     list_videos as _list_videos,
 )
-from .media import ffmpeg_capabilities
+from .media import ffmpeg_capabilities, nvenc_available
 from .render import (
     DEFAULT_DURATION_LIMITS,
+    StepSpec,
     render_condensed as _render_condensed,
     render_project as _render_project,
     render_step_shorts as _render_step_shorts,
@@ -52,8 +53,9 @@ def _image_content(path: str | Path, mime_type: str | None = None) -> ImageConte
     )
 
 
-# Backwards-compatible name.
-_png_to_image_content = _image_content
+def _json(data: Any) -> str:
+    """Compact JSON for tool results: indentation is pure token cost for the model reading them."""
+    return json.dumps(data, separators=(",", ":"), ensure_ascii=False)
 
 
 def _progress_reporter(ctx: Context | None) -> Callable[[float, float, str], None] | None:
@@ -180,7 +182,7 @@ def list_videos(
     """List video files (newest first) in a folder or the default `videos_dir` from brand.json (fallback: ~/Videos)."""
     brand = load_brand_profile(brand_json_path)
     target_dir = directory or brand.videos_dir
-    return json.dumps(_list_videos(directory=target_dir, limit=limit), indent=2)
+    return _json(_list_videos(directory=target_dir, limit=limit))
 
 
 @tool
@@ -208,7 +210,7 @@ def clean_speech(
         overwrite=overwrite,
         fallback_ffmpeg=fallback_ffmpeg,
     )
-    return json.dumps(res, indent=2)
+    return _json(res)
 
 
 @tool
@@ -296,19 +298,27 @@ def analyze_video(
         max_frames=max_frames,
         scene_cuts=scene_cuts,
     )
-    payload = json.dumps(
+    payload = _json(
         {
             "warnings": warnings,
             "active_video_path": active_video_path,
             "speech_clean": speech_clean_result,
             "metadata": meta,
-            "brand_loaded": brand.model_dump(),
+            # A summary, not the whole profile: the glossary and fixes are applied for you and only cost tokens here.
+            "brand_loaded": {
+                "loaded_from": brand.loaded_from,
+                "brand_name": brand.brand_name,
+                "aspect": brand.aspect,
+                "videos_dir": brand.videos_dir,
+                "auto_clean_speech": brand.auto_clean_speech,
+                "target_platforms": brand.target_platforms,
+                "caption_fixes_count": len(brand.caption_fixes),
+            },
             "scene_cut_count": len(scene_cuts),
             "scene_cuts": scene_cuts,
             "keyframes": keyframes,
             "transcript": transcript,
         },
-        indent=2,
     )
     if progress:
         progress(100, 100, "Analysis complete")
@@ -353,7 +363,7 @@ def preview_rendered_clip(video_path: str, timestamp_sec: float = 2.0) -> list[T
         img = _image_content(out_jpg, "image/jpeg")
 
     return [
-        TextContent(type="text", text=json.dumps({"video_path": str(src), "timestamp_sec": timestamp_sec}, indent=2)),
+        TextContent(type="text", text=_json({"video_path": str(src), "timestamp_sec": timestamp_sec})),
         img,
     ]
 
@@ -371,13 +381,13 @@ def download_video(
     """
     brand = load_brand_profile(brand_json_path)
     target = output_dir or brand.videos_dir or str(default_videos_dir())
-    return json.dumps(_download_video(url=url, output_dir=target, max_height=max_height), indent=2)
+    return _json(_download_video(url=url, output_dir=target, max_height=max_height))
 
 
 @tool
 def inspect_video(video_path: str) -> str:
     """Inspect a local video file and return duration, resolution, fps, codecs, and audio availability."""
-    return json.dumps(_inspect_video(video_path), indent=2)
+    return _json(_inspect_video(video_path))
 
 
 @tool
@@ -408,7 +418,7 @@ def transcribe_video(
         force=force,
         progress_cb=_progress_reporter(ctx),
     )
-    return json.dumps(result, indent=2)
+    return _json(result)
 
 
 @tool
@@ -439,7 +449,7 @@ def extract_keyframes(
         scene_cuts=cuts,
     )
     return [
-        TextContent(type="text", text=json.dumps(result, indent=2)),
+        TextContent(type="text", text=_json(result)),
         _image_content(result["contact_sheet_path"], result.get("mime_type")),
     ]
 
@@ -460,13 +470,13 @@ def detect_dead_air(
         noise_db=noise_db,
         min_silence_sec=min_silence_sec,
     )
-    return json.dumps(result, indent=2)
+    return _json(result)
 
 
 @tool
 def render_step_shorts(
     video_path: str,
-    steps: list[dict[str, Any]],
+    steps: list[StepSpec],
     output_dir: str | None = None,
     transcript_json_path: str | None = None,
     brand_json_path: str | None = None,
@@ -477,8 +487,8 @@ def render_step_shorts(
     burn_subtitles: bool = True,
     normalize_audio: bool = True,
     caption_fixes: dict[str, str] | None = None,
-    encoder: str = "cpu",
-    max_workers: int = 4,
+    encoder: Literal["cpu", "nvenc", "auto"] = "cpu",
+    max_workers: int | None = None,
     incremental: bool = True,
     aspect: str | None = None,
     end_card_text: str | None = None,
@@ -509,6 +519,11 @@ def render_step_shorts(
     something is happening on screen. Brand.json supplies defaults for aspect, end card, step totals, hashtags
     and platform length limits. Every clip is checked after rendering (`qa_issues`).
 
+    `encoder`: cpu (libx264) | nvenc (NVIDIA GPU) | auto (nvenc when it works here, else cpu).
+    `max_workers`: clips rendered at once (default: chosen for this machine).
+
+    Unknown step fields are rejected (so a misspelled name is reported instead of ignored), and a range
+    that starts after the end of the video fails that clip with a clear message.
     A clip that fails is listed in `failed_clips` with its error; all other clips are still rendered.
     """
     brand = load_brand_profile(brand_json_path)
@@ -538,32 +553,34 @@ def render_step_shorts(
             "target_platforms": target_platforms if target_platforms is not None else brand.target_platforms,
             "custom_max_sec": custom_max_sec if custom_max_sec is not None else brand.custom_max_sec,
         },
-        encoder="nvenc" if encoder == "nvenc" else "cpu",
+        encoder=encoder,
         max_workers=max_workers,
         incremental=incremental,
         progress_cb=_progress_reporter(ctx),
     )
-    return json.dumps(result, indent=2)
+    return _json(result)
 
 
 @tool
 def render_project(
     project_json_path: str,
     incremental: bool = True,
-    encoder: str | None = None,
+    encoder: Literal["cpu", "nvenc", "auto"] | None = None,
     max_workers: int | None = None,
     ctx: Context | None = None,
 ) -> str:
-    """Re-render an editable project.json manifest, skipping unchanged clips when incremental=True."""
-    enc = "nvenc" if encoder == "nvenc" else ("cpu" if encoder == "cpu" else None)
+    """Re-render an editable project.json manifest, skipping unchanged clips when incremental=True.
+
+    `encoder` defaults to the one the project was last rendered with.
+    """
     result = _render_project(
         project_json_path=project_json_path,
         incremental=incremental,
-        encoder=enc,
+        encoder=encoder,
         max_workers=max_workers,
         progress_cb=_progress_reporter(ctx),
     )
-    return json.dumps(result, indent=2)
+    return _json(result)
 
 
 @tool
@@ -571,7 +588,7 @@ def render_condensed(
     project_json_path: str,
     only_approved: bool = False,
     include_tips: bool = True,
-    order: str = "project",
+    order: Literal["project", "source"] = "project",
     output_name: str | None = None,
 ) -> str:
     """Join a project's rendered clips into ONE condensed video with chapter markers (and a chapters .txt).
@@ -584,10 +601,10 @@ def render_condensed(
         project_json_path,
         only_approved=only_approved,
         include_tips=include_tips,
-        order="source" if order == "source" else "project",
+        order=order,
         output_name=output_name,
     )
-    return json.dumps(res, indent=2)
+    return _json(res)
 
 
 @tool
@@ -613,7 +630,7 @@ def check_setup(brand_json_path: str | None = None) -> str:
     except Exception as exc:  # report, don't fail the diagnosis
         brand_info = {"error": str(exc)}
         problems.append(f"brand.json: {exc}")
-    return json.dumps(
+    return _json(
         {
             "ok": not problems,
             "problems": problems,
@@ -622,7 +639,7 @@ def check_setup(brand_json_path: str | None = None) -> str:
                 "version": caps["version"],
                 "missing_optional_filters": missing_opt,
                 "hdr_tone_mapping": not missing_opt,
-                "nvenc": "h264_nvenc" in caps["encoders"],
+                "nvenc": nvenc_available(),  # a real test encode, not just "this build lists h264_nvenc"
             },
             "transcription": {"device": device, "compute_type": compute, "auto_model": AUTO_MODEL.get(device)},
             "brand": brand_info,
@@ -631,7 +648,6 @@ def check_setup(brand_json_path: str | None = None) -> str:
                 "fallback_fonts_found": [p for p, _ in _FALLBACK_FONTS if Path(p).is_file()],
             },
         },
-        indent=2,
     )
 
 
@@ -641,7 +657,7 @@ def check_setup(brand_json_path: str | None = None) -> str:
 @tool
 def launch_review_ui(
     project_json_path: str = "",
-    port: int = 8765,
+    port: int | None = None,
     open_browser: bool = True,
 ) -> str:
     """Open Step Shorts Studio in the browser — Studio Home, or straight into one project's Review Studio.
@@ -649,12 +665,13 @@ def launch_review_ui(
     The Studio is one local web app for all projects (started in the background if it isn't running):
     watch clips, edit cuts/titles/framing, approve, re-render, export, make a condensed edit, or start a
     new project from a video (transcribe + plan clips with the user's chosen AI model). Pass a
-    project.json to open that project; leave it empty for Home. Returns the private URL.
+    project.json to open that project; leave it empty for Home. `port` defaults to the last one used (8765).
+    Returns a sign-in URL that works once, for two minutes; after that the browser stays signed in.
     """
     from .hub import open_studio
 
     res = open_studio(project_json_path or None, port=port, open_browser=open_browser)
-    return json.dumps({**res, "project_json_path": project_json_path or None}, indent=2)
+    return _json({**res, "project_json_path": project_json_path or None})
 
 
 @tool
@@ -662,7 +679,7 @@ def stop_review_ui(project_json_path: str = "") -> str:
     """Stop Step Shorts Studio (all projects share one local Studio server)."""
     from .hub import stop_studio
 
-    return json.dumps({"stopped": stop_studio()}, indent=2)
+    return _json({"stopped": stop_studio()})
 
 
 def main() -> None:

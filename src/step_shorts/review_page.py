@@ -181,7 +181,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
   // Signed in by ?token= (which also sets a cookie) or by that cookie alone (installed Studio app).
   const BASE = window.STUDIO_BASE || "";
   const TOKEN = new URLSearchParams(location.search).get("token") || "";
-  if (TOKEN && BASE) history.replaceState(null, "", location.pathname + location.hash);  // cookie is set; keep the token out of the address bar
+  if ((TOKEN || /[?&]code=/.test(location.search)) && BASE) history.replaceState(null, "", location.pathname + location.hash);  // cookie is set; keep the token out of the address bar
   function api(path, opts = {}) {
     opts.headers = Object.assign({}, opts.headers || {}, TOKEN ? { "X-Studio-Token": TOKEN } : {});
     opts.credentials = "same-origin";

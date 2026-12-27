@@ -20,12 +20,12 @@ import os
 import re
 import secrets
 import shutil
-import subprocess
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 import numpy as np
 import uvicorn
@@ -51,6 +51,7 @@ from .render import (
     step_base_name,
 )
 from .review_page import STUDIO_HTML
+from .media import run_process
 from .subtitles import extract_plain_text_for_segments
 from .ui_assets import FONT_PATHS, asset_route, build_page, reveal_folder
 
@@ -250,15 +251,27 @@ class _Waveform:
                 return self._peaks
             cache = self._cache_file()
             if cache.exists():
-                self._peaks = np.load(cache)
-                return self._peaks
+                try:
+                    cached = np.load(cache)
+                except (OSError, ValueError):
+                    cached = np.zeros(0)
+                if cached.size:  # an empty file is a failed decode cached by an older version
+                    self._peaks = cached
+                    return cached
             rate = 2000
-            proc = subprocess.run(
-                ["ffmpeg", "-nostdin", "-v", "error", "-i", str(self.video_path), "-vn", "-ac", "1", "-ar", str(rate),
-                 "-f", "s16le", "-"],
-                capture_output=True,
-            )
-            samples = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) if proc.returncode == 0 else np.zeros(0)
+            try:
+                proc = run_process(
+                    ["ffmpeg", "-nostdin", "-v", "error", "-i", str(self.video_path), "-vn", "-ac", "1", "-ar", str(rate),
+                     "-f", "s16le", "-"],
+                    text=False,
+                )
+                decoded = proc.returncode == 0
+            except (OSError, RuntimeError):
+                proc, decoded = None, False
+            if not decoded or proc is None:
+                # Don't remember a failed decode (in memory or on disk): the next request tries again.
+                return np.zeros(0, dtype=np.float32)
+            samples = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32)
             bucket = int(rate * WAVEFORM_BUCKET_SEC)
             n = len(samples) // bucket
             if n == 0:
@@ -267,8 +280,11 @@ class _Waveform:
                 peaks = np.abs(samples[: n * bucket].reshape(n, bucket)).max(axis=1)
                 ref = float(np.percentile(peaks, 99)) or 1.0
                 peaks = np.clip(peaks / ref, 0.0, 1.0).astype(np.float32)
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            np.save(cache, peaks)
+            try:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                np.save(cache, peaks)
+            except OSError:
+                pass  # read-only project folder: keep it in memory only
             self._peaks = peaks
             return peaks
 
@@ -288,6 +304,33 @@ class _Waveform:
 TOKEN_COOKIE = "step_shorts_token"
 
 
+class LoginCodes:
+    """Short-lived, single-use sign-in codes.
+
+    A link that carries one (`?code=`) signs the browser in once; unlike the Studio token it is worthless
+    afterwards, so it is safe in a chat transcript, a log or the browser history.
+    """
+
+    def __init__(self, ttl_sec: float = 120.0) -> None:
+        self.ttl_sec = ttl_sec
+        self._codes: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def mint(self) -> str:
+        now = time.monotonic()
+        with self._lock:
+            for old in [c for c, exp in self._codes.items() if exp < now]:
+                del self._codes[old]
+            code = secrets.token_urlsafe(18)
+            self._codes[code] = now + self.ttl_sec
+        return code
+
+    def redeem(self, code: str) -> bool:
+        with self._lock:
+            expires = self._codes.pop(code, None)
+        return expires is not None and expires >= time.monotonic()
+
+
 class _StudioGuard:
     """ASGI middleware: Host allow-list, same-origin POSTs, and per-session token.
 
@@ -296,10 +339,20 @@ class _StudioGuard:
     the address bar and an installed Studio app stays signed in.
     """
 
-    def __init__(self, app: Any, token: str, public_paths: tuple[str, ...] = ("/api/ping",)) -> None:
+    def __init__(
+        self,
+        app: Any,
+        token: str,
+        public_paths: tuple[str, ...] = ("/api/ping",),
+        login_codes: LoginCodes | None = None,
+    ) -> None:
         self.app = app
         self.token = token
         self.public_paths = public_paths
+        self.login_codes = login_codes
+
+    def _cookie(self) -> bytes:
+        return f"{TOKEN_COOKIE}={self.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000".encode("latin-1")
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -322,6 +375,15 @@ class _StudioGuard:
         set_cookie = False
         if path not in self.public_paths:
             query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+            code = (query.get("code") or [""])[0]
+            if code and self.login_codes is not None and scope.get("method") == "GET" and self.login_codes.redeem(code):
+                # One-time sign-in link: set the cookie and reload the same page without the code.
+                rest = urlencode([(k, v) for k, vals in query.items() if k != "code" for v in vals])
+                target = scope.get("path", "/") + (f"?{rest}" if rest else "")
+                resp = Response(status_code=303, headers={"Location": target, "Cache-Control": "no-store"})
+                resp.raw_headers.append((b"set-cookie", self._cookie()))
+                await resp(scope, receive, send)
+                return
             query_token = (query.get("token") or [""])[0]
             cookie_token = ""
             for part in headers.get("cookie", "").split(";"):
@@ -329,14 +391,15 @@ class _StudioGuard:
                 if name == TOKEN_COOKIE:
                     cookie_token = value
             supplied = headers.get("x-studio-token") or query_token or cookie_token
-            if not secrets.compare_digest(supplied, self.token):
+            # Bytes, not str: compare_digest raises on non-ASCII text, which would turn a bad token into a 500.
+            if not secrets.compare_digest(supplied.encode("utf-8"), self.token.encode("utf-8")):
                 await self._deny(scope, receive, send, 401, "Missing or invalid studio token")
                 return
             set_cookie = bool(query_token) and query_token != cookie_token
         if not set_cookie:
             await self.app(scope, receive, send)
             return
-        cookie = f"{TOKEN_COOKIE}={self.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000".encode("latin-1")
+        cookie = self._cookie()
 
         async def send_with_cookie(message: dict[str, Any]) -> None:
             if message["type"] == "http.response.start":
@@ -515,15 +578,26 @@ def create_review_app(project_json_path: str | Path, token: str | None = None, b
             if job["running"]:
                 return JSONResponse({"ok": False, "busy": True, "error": "A render is already running."}, status_code=409)
             job.update(running=True, done=0, total=0, message="Starting render…", error=None, result=None)
+        # From here on the job is marked running: every way out must either start the render thread or
+        # clear the flag, or the Studio would answer "busy" to every save and render until restarted.
         try:
             await run_in_threadpool(_apply_edit, {k: v for k, v in body.items() if k in ("steps", "style", "encoder")})
+            threading.Thread(
+                target=_run_render_job, args=(bool(body.get("incremental", True)),), daemon=True, name="studio-render"
+            ).start()
         except ValueError as exc:
             with job_lock:
                 job.update(running=False, message="")
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-        threading.Thread(
-            target=_run_render_job, args=(bool(body.get("incremental", True)),), daemon=True, name="studio-render"
-        ).start()
+        except BaseException as exc:
+            with job_lock:
+                job.update(running=False, message="")
+            if not isinstance(exc, Exception):
+                raise
+            return JSONResponse(
+                {"ok": False, "error": f"Couldn't save the project before rendering ({type(exc).__name__}: {exc}). Try again."},
+                status_code=500,
+            )
         return JSONResponse({"ok": True, "job": _job_snapshot()}, status_code=202)
 
     def render_status(_request: Request) -> JSONResponse:
@@ -608,7 +682,10 @@ def create_review_app(project_json_path: str | Path, token: str | None = None, b
 
     async def reveal(request: Request) -> JSONResponse:
         """Open the project folder (or its ready_to_upload folder) in the file manager."""
-        body = await _json_body(request)
+        try:
+            body = await _json_body(request)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         ready = out_dir / "ready_to_upload"
         await run_in_threadpool(reveal_folder, ready if body.get("ready") and ready.is_dir() else out_dir)
         return JSONResponse({"ok": True})

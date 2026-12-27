@@ -1,120 +1,230 @@
 # step-shorts-mcp
 
-A local **MCP server** (and CLI) that turns long tutorial, how-to and hands-on demo videos (ovens, grills, appliances, workshop builds, phone footage) into self-contained **short-form clips** — 9:16 (Shorts / Reels / TikTok), 4:5, 1:1 or 16:9 — plus a chaptered **condensed edit**, frame-accurate **16:9 website clips**, an **upload kit** (titles, descriptions, hashtags, YouTube chapters), a 1-click **`review.html`** gallery, and a **`timeline.fcpxml`** rough cut for DaVinci Resolve / Premiere.
+A local **MCP server**, CLI and browser **Studio** that turn long tutorial, how-to and hands-on demo videos (ovens, grills, appliances, workshop builds, phone footage) into self-contained **short-form clips**.
 
-Because the AI client *is* the brain:
-- Run it in **Claude Desktop** or **Claude Code** using an existing **Claude Max** subscription (zero API fees).
-- Run the exact same MCP server in **Antigravity**.
+From one long video you get:
 
-## Quick Start (Choose Either Option)
+- **Shorts** in 9:16 (Shorts / Reels / TikTok), 4:5, 1:1 or 16:9, with burned-in word-highlighted captions, a step badge and your branding
+- A chaptered **condensed edit** and frame-accurate **16:9 website clips**
+- An **upload kit** (titles, descriptions, hashtags, YouTube chapters)
+- A **`review.html`** gallery and a **`timeline.fcpxml`** rough cut for DaVinci Resolve / Premiere
 
-**Prerequisite:** **FFmpeg** on `PATH` (`winget install Gyan.FFmpeg` on Windows, or `brew install ffmpeg` on Mac).
+Everything runs on your machine. The AI client is the brain:
 
-### Option A: Zero-Install `uvx` One-Liner *(Fastest if you have [uv](https://docs.astral.sh/uv/))*
-No cloning or `.venv` required—just add this to `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (Mac):
+- In **Claude Desktop** or **Claude Code**, it uses your existing Claude subscription (no API fees).
+- The same MCP server works in **Antigravity**.
+- The **Studio** works without any of them, with the AI model of your choice or none at all.
 
-```json
-{
-  "mcpServers": {
-    "step-shorts": {
-      "command": "uvx",
-      "args": [
-        "--from",
-        "git+https://github.com/crunchygeoduck/step-shorts-mcp.git",
-        "step-shorts-mcp"
-      ],
-      "env": {
-        "STEP_SHORTS_BRAND": "C:\\Users\\you\\step-shorts\\brand.json"
-      }
-    }
-  }
-}
-```
+## Contents
 
-*(For Claude Code CLI: `claude mcp add step-shorts -e STEP_SHORTS_BRAND=/path/to/brand.json -- uvx --from git+https://github.com/crunchygeoduck/step-shorts-mcp.git step-shorts-mcp`)*
+- [Install](#install)
+- [Step Shorts Studio](#step-shorts-studio-no-claude-desktop-needed)
+- [Use it in Claude Desktop](#use-it-in-claude-desktop)
+- [What it does](#what-it-does)
+- [`brand.json` reference](#brandjson-reference)
+- [Command line](#command-line)
+- [Security](#security)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
+
+## Install
+
+**Prerequisite:** **FFmpeg** on `PATH` (`winget install Gyan.FFmpeg` on Windows, `brew install ffmpeg` on macOS, `sudo apt install ffmpeg` on Debian/Ubuntu). A full build is needed for HDR sources.
+
+### Option A: `uvx`, no clone *(fastest if you have [uv](https://docs.astral.sh/uv/))*
+
+1. Add the server to `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS):
+
+   ```json
+   {
+     "mcpServers": {
+       "step-shorts": {
+         "command": "uvx",
+         "args": [
+           "--from",
+           "step-shorts-mcp[studio] @ git+https://github.com/crunchygeoduck/step-shorts-mcp.git",
+           "step-shorts-mcp"
+         ]
+       }
+     }
+   }
+   ```
+
+   For Claude Code: `claude mcp add step-shorts -- uvx --from "step-shorts-mcp[studio] @ git+https://github.com/crunchygeoduck/step-shorts-mcp.git" step-shorts-mcp`
+
+2. Create your brand profile and edit it:
+
+   ```bash
+   uvx --from "git+https://github.com/crunchygeoduck/step-shorts-mcp.git" step-shorts-cli init-brand
+   ```
+
+   It prints where the file was written (your per-user config folder, which is searched automatically).
+
+3. Quit and reopen Claude Desktop.
+
+The URL above follows `main`. To stay on one release, add its tag to the end: `...step-shorts-mcp.git@<tag>`.
 
 > **Microsoft Store (MSIX) Claude Desktop on Windows** reads its config from
 > `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude_desktop_config.json`, not `%APPDATA%\Claude`.
 > `setup.ps1` updates both.
 
-#### Where `brand.json` is found
-`uvx` installs live in a cache folder and Claude Desktop launches servers from an unpredictable working directory, so `brand.json` is searched in this order:
-1. `STEP_SHORTS_BRAND` environment variable (set it in the MCP config `env` block, as above)
+### Option B: clone + setup script *(best if you want to edit the code)*
+
+```bash
+git clone https://github.com/crunchygeoduck/step-shorts-mcp.git
+cd step-shorts-mcp
+```
+
+- **Windows (PowerShell):** `.\setup.ps1`
+  If Windows says running scripts is disabled: `powershell -ExecutionPolicy Bypass -File .\setup.ps1`
+- **macOS / Linux:** `chmod +x setup.sh && ./setup.sh`
+
+The script creates `.venv`, installs the package with the Studio extras (plus the CUDA runtime if you have an NVIDIA GPU), writes `brand.json` from the bundled template, registers `step-shorts` in Claude Desktop and adds a **Step Shorts Studio** shortcut. Then edit `brand.json` and **quit and reopen Claude Desktop**. To update later: `git pull`.
+
+### Optional extras
+
+| Extra | Adds | Without it |
+|---|---|---|
+| `studio` | Claude as a Studio planner (`anthropic`), API keys in the OS keychain (`keyring`) | The Studio still runs: OpenAI-compatible models and the automatic split work, and keys are kept in a user-only file |
+| `gpu` | CUDA 12 runtime for NVIDIA GPU transcription | Transcription runs on CPU with a smaller model |
+
+### Where `brand.json` is found
+
+1. `STEP_SHORTS_BRAND` environment variable (set it in the MCP config `env` block)
 2. The repo root (local clone / `pip install -e .`)
 3. Your per-user config folder: `%APPDATA%\step-shorts\brand.json` (Windows) or `~/.config/step-shorts/brand.json`
 4. The current working directory
 
 Every tool also accepts an explicit `brand_json_path`.
 
-### Option B: Local Clone + 1-Click Setup Script *(Best if you edit `brand.json`)*
-1. **Clone the repo:**
-   ```bash
-   git clone https://github.com/crunchygeoduck/step-shorts-mcp.git
-   cd step-shorts-mcp
-   ```
-2. **Run the 1-click setup script** (creates `.venv`, installs the CUDA runtime if you have an NVIDIA GPU, copies `brand.example.json` → `brand.json`, and registers `step-shorts` in Claude Desktop with `STEP_SHORTS_BRAND` pointing at it):
-   - **Windows (PowerShell):** `.\setup.ps1`
-   - **macOS / Linux:** `chmod +x setup.sh && ./setup.sh`
-3. **Edit `brand.json` once** with your business name, optional `logo_path`, `videos_dir` (so you never have to copy-paste file paths!), colors, and product glossary—then **quit and reopen Claude Desktop**.
-
----
-
 ## Step Shorts Studio (no Claude Desktop needed)
 
-Double-click **Step Shorts Studio** on your desktop (created by the setup script, or run `step-shorts-cli shortcut`), or run `step-shorts-studio` / `step-shorts-cli studio`. It opens one local web app for everything:
+Double-click **Step Shorts Studio** on your desktop (created by the setup script or `step-shorts-cli shortcut`), or run `step-shorts-studio` / `step-shorts-cli studio`. It opens one local web app:
 
-- **Projects** — every project, with a preview, clip counts and what's ready to upload. Open one to review, edit, approve, re-render and export.
-- **New project** — drop a video (it's copied into your `videos_dir`) or pick one, choose the output shape and target platforms, and click **Make clips**: it transcribes, plans the clips with your AI model, and renders them.
-- **AI model** — plug in any model: **Anthropic Claude** (API key, `ANTHROPIC_API_KEY`, or `ant auth login`), **OpenAI**, **Google Gemini**, **OpenRouter**, **Groq**, a local model in **Ollama** or **LM Studio**, or any other OpenAI-compatible server. Or pick **No AI model** for an automatic split at pauses. **List models** and **Test connection** check the key and model without spending tokens. API keys are kept in your OS keychain (Windows Credential Manager / macOS Keychain / Secret Service) and never shown again or written into project files.
-- **Install app** — in Chrome or Edge, click **Install App** in the header to give the Studio its own window, taskbar icon and Start-menu entry.
+- **Projects**: every project, with a preview, clip counts and what's ready to upload. Open one to review, edit, approve, re-render and export.
+- **New project**: drop a video (it's copied into your `videos_dir`) or pick one, choose the output shape and target platforms, and click **Make clips**. It transcribes, plans the clips with your AI model and renders them. **Cancel** stops the running FFmpeg work straight away.
+- **AI model**: **Anthropic Claude**, **OpenAI**, **Google Gemini**, **OpenRouter**, **Groq**, a local model in **Ollama** or **LM Studio**, or any OpenAI-compatible server. Or pick **No AI model** for an automatic split at pauses that covers the whole video. **List models** and **Test connection** check the key and model without spending tokens.
+- **Install app**: in Chrome or Edge, click **Install App** to give the Studio its own window and taskbar icon.
 
-The Studio runs only on `127.0.0.1` (port 8765 by default). The first link includes a private token; after that a cookie keeps you signed in. Stop it with **Stop Studio** or `step-shorts-cli review-stop`.
+Stop it with **Stop Studio** or `step-shorts-cli review-stop`.
 
-## How to Use It in Claude Desktop
-1. Click the MCP prompt menu and select **`edit_tutorial_into_shorts`** (leave `video_path` blank to automatically pick the newest video in your `videos_dir`).
-2. Claude transcribes, detects scene cuts & pauses, and **visually inspects the keyframe contact sheet** inline.
-3. Review the proposed table of **Core Steps** (`STEP N`) and **Pro-Tips** (`PRO TIP N`)—each shows its first sentence, last sentence, and any jump cuts.
-4. Reply with any tweaks or say *"Render them!"*.
-5. Ask Claude to **open the Review Studio** (`launch_review_ui`) to watch, approve, and tweak clips in your browser—or double-click **`review.html`** for a static gallery, or import **`timeline.fcpxml`** into DaVinci Resolve / Premiere for manual polish.
+## Use it in Claude Desktop
 
-To pull updates later (Option B), just run `git pull`.
+1. Open the MCP prompt menu and pick **`edit_tutorial_into_shorts`** (leave `video_path` blank to use the newest video in your `videos_dir`).
+2. Claude transcribes, detects scene cuts and pauses, and looks at a keyframe contact sheet.
+3. Review the proposed **Core Steps** (`STEP N`) and **Pro-Tips** (`PRO TIP N`). Each shows its first sentence, last sentence and any jump cuts.
+4. Reply with tweaks or say *"Render them!"*.
+5. Ask Claude to **open the Studio** (`launch_review_ui`) to watch, approve and tweak clips, or open **`review.html`**, or import **`timeline.fcpxml`** into your editor.
 
-## Key Features
+## What it does
 
-- **Zero Path Copy-Pasting (`list_videos` + `videos_dir`)** — Just ask Claude to *"edit the newest video in my folder."*
-- **Inline Visual Inspection** — `analyze_video`, `extract_keyframes`, and `preview_rendered_clip` return images directly to Claude. Contact sheets put frames just after each **scene cut** (labelled `CUT`), fill gaps evenly, and are sized for Claude (JPEG, ≤1568px).
-- **Accurate local transcription** — `model_size="auto"` uses **`large-v3-turbo` on an NVIDIA GPU** (CUDA runtime installed by `pip install -e .[gpu]` / the setup scripts) and `small` on CPU, falling back to CPU automatically if CUDA fails.
-- **Interactive Local Review Studio (`launch_review_ui` / `step-shorts-cli review`, part of Step Shorts Studio)** — 3-pane browser studio: watch every Short, approve clips, nudge jump-cut timestamps against the source video and **real audio waveforms**, edit titles/badges/framing/caption fixes, and re-render in the background with live progress. Outdated or failed clips are flagged, and **Export Ready** copies only approved, up-to-date clips into `ready_to_upload/`. Each session uses a private `?token=` URL; `launch_review_ui` reuses a running studio for the same project (or picks a free port), and `stop_review_ui` / `step-shorts-cli review-stop` shuts it down.
-- **1-Click Visual Review Gallery (`review.html`)** — Static fallback gallery saved in every output folder (shows render errors inline).
-- **NLE Timeline Export (`timeline.fcpxml`)** — FCPXML 1.9 rough cut with named chapter markers for DaVinci Resolve, Final Cut Pro, and Adobe Premiere; clip positions are whole-frame exact at 23.976/29.97/59.94.
-- **Broadcast Audio Polish** — EBU R128 loudness normalization (`-14 LUFS`, YouTube/TikTok standard) + 15 ms de-click fades on every jump cut. Audio is pinned to each segment's exact length, so lip sync never drifts no matter how many cuts a Short has.
-- **Frame-accurate, web-safe 16:9 clips** — lossless stream copy when a single 1.0x H.264 clip starts on a keyframe; otherwise (including AV1/VP9 YouTube sources, which older iPhones can't play) a high-quality (CRF 18) re-encode, so web clips never open on frozen or extra frames. The mode used is recorded per clip (`landscape_mode`).
-- **Factory Speech Isolation (`clean_speech`)** — Optional zero-conflict bridge to [`crunchygeoduck/speech-isolator`](https://github.com/crunchygeoduck/speech-isolator) (MossFormer2 48kHz / DeepFilterNet3 trained for factory noise). Point `speech_isolator_path` in `brand.json` to your local `speech-isolator` folder and set `"auto_clean_speech": true`. If it isn't found or fails, the FFmpeg `afftdn` fallback is used **and a `warning` says so**; cached results are keyed by backend + strength + engine, so a fallback result is redone automatically once speech-isolator is available.
-- **Never cuts mid-word** — clip and jump-cut edges that land inside a spoken word are moved to the nearest gap between words (reported as `snapped_edges`; turn off with `snap_to_words: false`), and captions only show words you can actually hear.
-- **Studio keyboard shortcuts** — Space play, ←/→ seek, ↑/↓ change clip, `[` and `]` set the start and end, S split, V switch between the rendered clip and the source, A approve & next, R render, Ctrl+Z undo, `?` for the full list. Focus a trim handle and ←/→ nudges it 0.1 s.
-- **Multi-Segment Jump Cuts & Rock-Steady Captions** — Stitch `segments: [[s1, e1], [s2, e2]]` with strictly non-overlapping, top-anchored `\an8\pos(...)` word-highlighted captions in the bundled **Inter** font (identical on Windows/macOS/Linux).
-- **Editable `project.json` + Incremental Re-Render** — Tweak any single clip and call `render_project` to re-render only what changed. A clip that fails is reported in `failed_clips` without aborting the batch; outputs are written atomically, renderer/logo/font changes invalidate the cache, files of renamed/deleted clips are cleaned up, and a project folder still works after you move it. If you forget the transcript, the newest one next to the video is used (or a warning says captions are missing).
-- **Any short-form shape (`aspect`)** — `9:16`, `4:5`, `1:1` or `16:9`, each with its own layout. The header sits below the platform's top UI and captions above its bottom UI (toggle the **safe-zone overlay** in the studio monitor; zones use the strictest published values, which are community measurements, not official specs). In 16:9 the title shows for the first 4 s only.
-- **Condensed edit (`render_condensed` / `step-shorts-cli condensed`)** — joins the up-to-date clips into one video with embedded chapter markers (lossless stream copy when possible) and writes YouTube-ready chapter lines; changed or failed clips are skipped and listed, never joined stale.
-- **Built for hands-on footage** — `zoom` (bigger picture for letterbox/blur, punch-in for crops), animated `crop_keyframes` that pan to follow the action (positions read off the 0–1 ruler on every contact-sheet frame), `callouts` for on-screen specs (`"40 mm cover"`), per-segment fast-forward (`[start, end, 4]`, captions off, sound ducked or muted), and `tighten_pauses_sec`, which cuts silent pauses **unless something is happening on screen** (motion check).
-- **Phone & camera sources** — rotated phone video is detected (portrait recordings fill a 9:16 frame instead of being shrunk), non-square pixels are fixed, HDR (HLG/PQ) is tone-mapped to SDR so colours don't wash out, and a lapel mic recorded on one stereo channel is made mono so it plays in both ears.
-- **Automatic QA on every clip** — loudness and true peak, black or frozen picture, A/V length mismatch and duration; problems are returned as `qa_issues` and flagged **CHECK** in the studio. Clips longer than the platform limits in `duration_limits` are flagged **TOO LONG** (defaults: YouTube Shorts 180 s, Instagram Reels 180 s, TikTok 600 s — edit them in `brand.json`, platforms change these).
-- **Enforced max length (Target Platforms)** — tick YouTube Shorts / Instagram Reels / TikTok and/or **Custom** (your own max in seconds, or blank for no limit) in the studio's Project Settings, or set `target_platforms` / `custom_max_sec` in `brand.json` or the render tool. The strictest selected limit is enforced: over-length clips show their length in red, aren't rendered (the rest still are) and are never exported to `ready_to_upload/`.
-- **Upload kit** — `upload_kit.csv` / `.json` per render (and per **Export Ready**): file, title, the step's `description`, its `hashtags` + the brand's `default_hashtags`; plus `youtube_chapters.txt` for the long-form video.
-- **Step counter & end card** — `show_step_total` turns badges into `STEP 3 OF 8`; `end_card_text` shows a closing line over the last 2.5 s.
-- **Titles in any script** — titles fall back to an installed system font for CJK, Cyrillic, Arabic, Indic, Thai…; characters no font can draw (colour emoji) are removed with a warning instead of rendering as boxes.
-- **Setup doctor (`check_setup` / `step-shorts-cli doctor`)** — checks the FFmpeg build (required filters, HDR tone-mapping, NVENC), Whisper device, `brand.json` and fonts. Rendering stops early with an install hint if FFmpeg or a required filter is missing.
-- **Readable errors for Claude** — every tool reports the real failure (FFmpeg stderr, validation problems) instead of a generic "Error executing tool", so Claude can fix and retry.
+### Finding and analysing footage
+
+- **No path copy-pasting.** `list_videos` reads your `videos_dir`, so you can say *"edit the newest video in my folder."*
+- **Claude sees the video.** `analyze_video`, `extract_keyframes` and `preview_rendered_clip` return images. Contact sheets put frames just after each scene cut (labelled `CUT`) and carry a 0–1 ruler for reading crop positions.
+- **Accurate local transcription.** `model_size="auto"` uses `large-v3-turbo` on an NVIDIA GPU and `small` on CPU, falling back to CPU if CUDA fails.
+- **Factory speech isolation (`clean_speech`).** Optional bridge to [`crunchygeoduck/speech-isolator`](https://github.com/crunchygeoduck/speech-isolator). If it isn't available the FFmpeg `afftdn` fallback is used and a `warning` says so.
+
+### Editing
+
+- **Jump cuts.** `segments: [[s1, e1], [s2, e2]]` stitches ranges into one clip, with 15 ms de-click fades and audio pinned to each segment so lip sync never drifts.
+- **Never cuts mid-word.** Edges inside a spoken word move to the nearest gap (`snapped_edges`; turn off with `snap_to_words: false`).
+- **Hands-on footage tools.** `zoom`, animated `crop_keyframes` that pan to follow the action, `callouts` for on-screen specs, per-segment fast-forward (`[start, end, 4]`), and `tighten_pauses_sec`, which cuts silent pauses unless something is happening on screen.
+- **Phone and camera sources.** Rotation, non-square pixels, HDR (tone-mapped to SDR) and one-sided lapel mics are detected and fixed.
+- **Any shape.** `9:16`, `4:5`, `1:1` or `16:9`, each with its own layout and platform safe zones.
+
+### Rendering
+
+- **Incremental.** `project.json` is editable; `render_project` re-renders only what changed. A failing clip is reported in `failed_clips` without aborting the batch.
+- **Strict input.** Unknown step or style fields are rejected, so a misspelled name is reported instead of silently ignored. A range that starts after the end of the video fails that clip with a readable message; one that runs slightly past the end is trimmed.
+- **Encoder.** `encoder: "auto"` uses NVENC when a test encode succeeds on this machine, else libx264. The Studio uses `auto`. The number of clips rendered at once is chosen for the machine unless you set `max_workers`.
+- **Broadcast audio.** EBU R128 normalisation to -14 LUFS with a true-peak limiter.
+- **Web-safe 16:9 clips.** Lossless stream copy when possible, otherwise a CRF 18 re-encode (`landscape_mode` records which).
+- **Automatic QA.** Loudness, true peak, black or frozen picture, A/V mismatch and duration are checked on every clip (`qa_issues`).
+- **Length limits.** Pick target platforms (or a custom max) and over-length clips are flagged, not rendered and never exported.
+
+### Reviewing and publishing
+
+- **Review Studio.** Three panes: clips by status, preview with real audio waveforms, and an inspector for cuts, titles, framing and captions. Keyboard: Space play, ←/→ seek, ↑/↓ change clip, `[` `]` set start/end, S split, A approve & next, R render, `?` for the full list.
+- **Export Ready.** Copies only approved, up-to-date clips into `ready_to_upload/` with an upload kit.
+- **Condensed edit.** `render_condensed` joins the clips into one video with chapter markers.
+- **Upload kit.** `upload_kit.csv` / `.json` and `youtube_chapters.txt`.
+- **Titles in any script.** CJK, Cyrillic, Arabic, Indic and Thai titles fall back to an installed system font.
+
+### Diagnostics
+
+- **Setup doctor.** `check_setup` / `step-shorts-cli doctor` checks the FFmpeg build, NVENC, the Whisper device, `brand.json` and fonts.
+- **Readable errors.** Tools report the real failure (FFmpeg stderr, validation problems) so Claude can fix and retry.
+
+## `brand.json` reference
+
+Create one with `step-shorts-cli init-brand`. Every key is optional.
+
+| Key | Default | What it does |
+|---|---|---|
+| `brand_name` | `""` | Business name shown at the top of clips |
+| `logo_path` | `null` | Transparent PNG shown instead of the name (relative paths resolve from `brand.json`) |
+| `videos_dir` | `~/Videos` | Where your raw videos live; used by `list_videos`, downloads and the Studio |
+| `bg_color` | `#0F172A` | Canvas colour for `branded_letterbox` |
+| `accent_color` | `#F59E0B` | Badge, callout and caption highlight colour |
+| `aspect` | `9:16` | Default shape: `9:16`, `4:5`, `1:1` or `16:9` |
+| `initial_prompt` | `""` | Glossary given to Whisper (company, product and trade terms) |
+| `caption_fixes` | `{}` | Caption corrections, e.g. `{"thermo couple": "thermocouple"}`. Prefer multi-word phrases: a single common word is replaced everywhere |
+| `show_step_total` | `false` | Badges read `STEP 3 OF 8` |
+| `end_card_text` | `""` | Closing line over the last 2.5 s |
+| `tighten_pauses_sec` | `0` | Cut silent pauses this long or longer (try `1.2` for raw footage) |
+| `default_hashtags` | `[]` | Added to every clip in the upload kit |
+| `duration_limits` | Shorts 180, Reels 180, TikTok 600 | Platform length limits in seconds |
+| `target_platforms` | `[]` | Platforms whose limit is enforced, e.g. `["YouTube Shorts", "TikTok"]` or `["Custom"]` |
+| `custom_max_sec` | `null` | Max length for `Custom` |
+| `auto_clean_speech` | `false` | Run speech isolation before transcribing |
+| `speech_isolator_path` | `null` | Path to a local `speech-isolator` folder |
+| `speech_isolator_strength` | `50` | 0 = bypass, 100 = maximum |
+
+## Command line
+
+```text
+step-shorts-cli init-brand            write a starter brand.json
+step-shorts-cli doctor                check FFmpeg, GPU, brand.json and fonts
+step-shorts-cli studio                open the Studio (starts it if needed)
+step-shorts-cli review <project.json> open one project in the Studio
+step-shorts-cli review-stop           stop the Studio
+step-shorts-cli rotate-token          replace the Studio sign-in token
+step-shorts-cli shortcut              create desktop / Start-menu shortcuts
+step-shorts-cli render-project <project.json>
+step-shorts-cli condensed <project.json>
+```
+
+`step-shorts-cli --help` lists the rest (`download`, `inspect`, `transcribe`, `keyframes`, `render`, ...).
+
+## Security
+
+- The Studio listens only on `127.0.0.1` (port 8765 by default), rejects other `Host` headers and cross-origin writes, and requires a per-user token on every route except a health ping and the static icons and fonts.
+- Links the tools print or return carry a **one-time sign-in code** (single use, valid for two minutes), not the token. The browser then keeps a cookie.
+- `step-shorts-cli rotate-token` replaces the token and signs every browser out.
+- API keys go to the OS keychain when the `studio` extra is installed, otherwise to a user-only file in the config folder. They are never sent back to the browser or written into project files.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `ffmpeg not found` or a missing filter | Install a full FFmpeg build, restart the client, run `step-shorts-cli doctor` |
+| `setup.ps1` "running scripts is disabled" | `powershell -ExecutionPolicy Bypass -File .\setup.ps1` |
+| A render seems stuck | Each FFmpeg process is stopped after 2 hours; change it with `STEP_SHORTS_FFMPEG_TIMEOUT` (seconds, `0` = no limit) |
+| The Studio shortcut does nothing | Read `studio_launch_error.log` and `studio.log` in the config folder |
+| Claude plans clips with a field that "doesn't exist" | Field names are checked; the error names the unknown field |
+| Downloads from YouTube fail | Update `yt-dlp` (`uvx --refresh ...` or `pip install -U yt-dlp`) |
 
 ## Development
 
 ```bash
 pip install -e ".[dev]"      # add ,gpu for CUDA transcription
-python -m pytest -q          # unit + Review Studio API + FFmpeg integration tests
-python tests/smoke_test.py   # original end-to-end smoke script
+ruff check .
+python -m pytest -q          # unit + Studio API + FFmpeg integration tests
+python tests/smoke_test.py   # end-to-end smoke script
 ```
 
-CI (`.github/workflows/tests.yml`) runs the suite on Ubuntu and Windows with FFmpeg installed.
+CI (`.github/workflows/tests.yml`) lints with ruff and runs the suite on Ubuntu (Python 3.10, 3.12, 3.13), Windows and macOS with FFmpeg installed. Changes are recorded in [CHANGELOG.md](CHANGELOG.md); bump `RENDERER_VERSION` in `render.py` whenever rendered output changes.
 
 ## License
 
